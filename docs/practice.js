@@ -127,6 +127,31 @@ let minutes = 1, question, reference, startTime, timer, correct, wrong, chars, f
 let answered, streak, lastDraft;
 let blockedInputEscaped = false;
 let abnormalTyping = false;
+let unverifiedInput = false;
+let trustedComposition, lastInputAction, unsupportedChanges, confirmedChanges;
+const practiceOnly = '無法確認為手動輸入，本輪可繼續練習，成績不列入排行榜。';
+function resetAnswerEvidence() {
+  trustedComposition = false;
+  lastInputAction = -Infinity;
+  unsupportedChanges = confirmedChanges = 0;
+}
+// A native IME can finish via a compatibility event, then adjust the final
+// text again before submit. Keep the evidence local to this answer.
+function checkInputSource(event) {
+  const now = performance.now();
+  if (event?.isTrusted || trustedComposition || now - lastInputAction < 1000) {
+    confirmedChanges++;
+  } else {
+    unsupportedChanges++;
+  }
+  lastInputAction = -Infinity;
+}
+function verifyAnswer(field) {
+  checkUnobservedText(field);
+  if (mode === 'listen') return;
+  // Tolerate an isolated compatibility edit alongside real typing.
+  if (!confirmedChanges || unsupportedChanges >= 2) unverifiedInput = true;
+}
 let typingBudget, observedText, compositionStartedAt;
 function addedCharacters(previous,current){
   const a=[...previous],b=[...current];
@@ -151,8 +176,7 @@ function observeCommittedText(field, event, compositionMs=0) {
   observedText = field.value;
   if (!count) return;
   typingBudget = consumeTypingBudget(typingBudget, count, performance.now(), compositionMs);
-  // IMEs and accessibility tools may emit non-native input events.
-  // Event provenance alone is not evidence of abnormal typing speed.
+  checkInputSource(event);
   if (typingBudget.flagged) {
     abnormalTyping = true;
     $('#status').textContent = '偵測到異常輸入，本輪仍可練習，但不列入排行榜。';
@@ -368,6 +392,9 @@ function finish() {
   } else if (blockedInputEscaped) {
     clearResult();
     $('#scoreState').textContent = '本輪偵測到貼上或拖入文字，成績不列入排行榜。';
+  } else if (unverifiedInput) {
+    clearResult();
+    $('#scoreState').textContent = '無法確認為手動輸入，本輪成績未登錄。請重新開始練習。';
   } else if (abnormalTyping || exceedsRankSpeed(chars, duration)) {
     clearResult();
     $('#scoreState').textContent = '本輪輸入速度或輸入行為異常，成績不列入排行榜。可重新練習。';
@@ -407,6 +434,8 @@ function reset() {
   composing = finished = false;
   blockedInputEscaped = false;
   abnormalTyping = false;
+  unverifiedInput = false;
+  resetAnswerEvidence();
   typingBudget = {at:performance.now(),tokens:32};
   observedText = '';
   compositionStartedAt = null;
@@ -459,10 +488,18 @@ for (const field of [entry,draft]) {
     if (event.cancelable) event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
   });
-  field.addEventListener('beforeinput', event => {
-    if (isBlockedInput(event)) rejectTransfer(event);
+  field.addEventListener('keydown', event => {
+    if (event.isTrusted && !event.ctrlKey && !event.metaKey &&
+        (event.key?.length === 1 || event.key === 'Process' || event.isComposing)) {
+      lastInputAction = performance.now();
+    }
   });
-  field.addEventListener('compositionstart',()=>{
+  field.addEventListener('beforeinput', event => {
+    if (isBlockedInput(event)) return rejectTransfer(event);
+    if (event.isTrusted && event.inputType?.startsWith('insert')) lastInputAction = performance.now();
+  });
+  field.addEventListener('compositionstart',event=>{
+    trustedComposition = event.isTrusted;
     composing=true;
     compositionStartedAt=performance.now();
     start();
@@ -472,6 +509,8 @@ for (const field of [entry,draft]) {
     compositionStartedAt=null;
     composing=false;
     observeCommittedText(field,event,spent);
+    if (trustedComposition || event.isTrusted) lastInputAction = performance.now();
+    trustedComposition = false;
     if (field===draft && !finished) renderArticle();
   });
   field.addEventListener('input',event=>{
@@ -495,22 +534,23 @@ for (const field of [entry,draft]) {
 $('#wordExercise form').onsubmit = e=>{
   e.preventDefault();
   if (mode!=='word' || composing || finished || !entry.value.trim()) return;
-  checkUnobservedText(entry);
   start(); tick();
   if (finished) return;
+  verifyAnswer(entry);
   const score = compare([...question], [...entry.value.trim()], true);
   answered++;
   correct += score.good;
   chars = correct;
   wrong += score.errors;
   countStreak(score.steps);
-  $('#status').textContent = '「'+question+'」得 '+score.good+' 分。';
+  $('#status').textContent = unverifiedInput ? practiceOnly : '「'+question+'」得 '+score.good+' 分。';
   entry.value='';
   observedText='';
+  resetAnswerEvidence();
   updateStats(correct,wrong);
   nextQuestion();
   entry.focus();
 };
-$('#submitArticle').onclick=()=>{if (mode!=='word' && draft.value && !composing) {checkUnobservedText(draft);tick();finish();}};
+$('#submitArticle').onclick=()=>{if (mode!=='word' && draft.value && !composing) {verifyAnswer(draft);tick();finish();}};
 $('#restart').onclick=$('#again').onclick=()=>{reset();focusEntry();};
 setupPlayer();
