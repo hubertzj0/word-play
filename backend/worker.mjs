@@ -10,7 +10,7 @@ function scores(input) {
   if (mode === 'word' && (![1,2,3].includes(minutes) || duration !== 60 * minutes || chars < good)) return null;
   if (chars !== good) return null;
   // Reject outlier speeds before writing to the existing D1 leaderboard.
-  if (chars * 60 > 300 * duration) return null;
+  if (chars * 60 > 30000 * duration) return null;
   return [mode, name, Math.round(chars * 600 / duration), Math.round(100 * good / (good + errors))];
 }
 async function ranks(request, db, url) {
